@@ -1,0 +1,78 @@
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+      - run: npm run test:e2e
+      - run: npm audit --omit=dev
+
+  docker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Start with Docker Compose
+        run: docker compose up --build --wait
+      - name: Two people chat in Chrome
+        run: npm run test:e2e
+        env:
+          BASE_URL: http://localhost:3000
+      - name: Accounts and messages survive a restart
+        run: |
+          count() { docker compose exec -T mongo mongosh chat --quiet --eval 'db.users.countDocuments() + " " + db.messages.countDocuments()'; }
+          before=$(count)
+          docker compose down && docker compose up --wait
+          echo "before: $before, after: $(count)"
+          test "$before" = "$(count)" && test "$before" != "0 0"
+      - if: failure()
+        run: docker compose logs --tail 50
+
+  kubernetes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Start in a small cluster
+        run: |
+          docker build -t realtime-chat:local .
+          kind create cluster --wait 120s
+          kind load docker-image realtime-chat:local
+          kubectl create secret generic chat --from-literal=jwt-secret="$(openssl rand -hex 32)"
+          kubectl apply -f k8s/
+          kubectl rollout status statefulset/mongo --timeout=240s
+          kubectl rollout status deployment/chat --timeout=240s
+      - name: Two people chat in Chrome
+        run: |
+          kubectl port-forward service/chat 3000:80 &
+          npm run test:e2e
+        env:
+          BASE_URL: http://localhost:3000
+      - if: failure()
+        run: kubectl get pods; kubectl describe pods; kubectl logs deployment/chat --tail 50

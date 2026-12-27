@@ -1,0 +1,10 @@
+**/node_modules
+**/dist
+**/.env*
+.git
+.github
+docs
+e2e
+k8s
+**/test
+server/demo.js
